@@ -21,6 +21,8 @@
 #define GTSTR       0x04
 #define GTSTP       0x08
 #define GTCLR       0x0C
+#define GTSSR       0x10
+#define GTCSR       0x18
 #define GTCR        0x2C
 #define GTUDDTYC    0x30
 #define GTIOR       0x34
@@ -95,7 +97,7 @@ static bool icu_listens(RA4M1 *s, int event)
             return true;
         }
     }
-    return false;
+    return ra4m1_dmac_listens(s, event);
 }
 
 /* Ticks since the anchor, plus the count at the anchor */
@@ -118,6 +120,34 @@ static uint64_t next_at(uint64_t pos, uint64_t p, uint64_t off)
     uint64_t d = (off % p + p - pos % p) % p;
 
     return pos + (d ? d : p);
+}
+
+/*
+ * The status flags without an interrupt: there are no callbacks then, so they are
+ * worked out when the guest looks at them (it may poll for an overflow).
+ */
+static void gpt_flags(RA4M1Gpt *g)
+{
+    uint64_t pos, p;
+
+    if (!g->running || !g->anchor_hz) {
+        return;
+    }
+    pos = gpt_pos(g);
+    p = gpt_period(g);
+    if (pos <= g->st_pos) {
+        return;
+    }
+    if (next_at(g->st_pos, p, 0) <= pos) {
+        R(g, GTST) |= ST_TCFPO;
+    }
+    if (next_at(g->st_pos, p, R(g, GTCCRA)) <= pos) {
+        R(g, GTST) |= ST_TCFA;
+    }
+    if (next_at(g->st_pos, p, R(g, GTCCRB)) <= pos) {
+        R(g, GTST) |= ST_TCFB;
+    }
+    g->st_pos = pos;
 }
 
 /* Set the timer for the next event after position pos that the ICU listens to */
@@ -264,6 +294,7 @@ static void gpt_start(RA4M1Gpt *g)
     g->anchor_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     g->anchor_cnt = R(g, GTCNT);
     g->anchor_hz = gpt_hz(g);
+    g->st_pos = g->anchor_cnt;
     g->running = true;
     gpt_arm(g, g->anchor_cnt);
 }
@@ -282,8 +313,10 @@ static void gpt_stop(RA4M1Gpt *g)
 static void gpt_reanchor(RA4M1Gpt *g, uint32_t cnt)
 {
     g->anchor_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    gpt_flags(g);
     g->anchor_cnt = cnt;
     g->anchor_hz = gpt_hz(g);
+    g->st_pos = cnt;
     gpt_arm(g, cnt);
 }
 
@@ -291,6 +324,28 @@ static void gpt_timing_changed(RA4M1Gpt *g, uint32_t old_cnt)
 {
     if (g->running) {
         gpt_reanchor(g, old_cnt % gpt_period(g));
+    }
+}
+
+/* ELC source A (0) or B (1) fired: bits 16 / 17 of the start and clear source registers */
+void ra4m1_gpt_elc(RA4M1 *s, int source)
+{
+    uint32_t bit = 1u << (16 + source);
+    int i;
+
+    for (i = 0; i < RA4M1_NUM_GPT; i++) {
+        RA4M1Gpt *g = &s->gpt[i];
+
+        if (R(g, GTCSR) & bit) {
+            R(g, GTCNT) = 0;
+            if (g->running) {
+                gpt_reanchor(g, 0);
+            }
+        }
+        if ((R(g, GTSSR) & bit) && !g->running) {
+            gpt_start(g);
+            gpt_update_pins(s, i);
+        }
     }
 }
 
@@ -336,6 +391,7 @@ static void gpt_write32(RA4M1 *s, RA4M1Gpt *g, uint32_t ofs, uint32_t v)
         gpt_timing_changed(g, cnt);
         break;
     case GTST:      /* flags are cleared by writing 0 */
+        gpt_flags(g);
         R(g, GTST) = (R(g, GTST) & ~ST_FLAGS) | (R(g, GTST) & v & ST_FLAGS);
         return;
     case GTBER:
@@ -404,6 +460,9 @@ static uint32_t gpt_read32(RA4M1 *s, RA4M1Gpt *g, uint32_t ofs)
         return R(g, GTCR) | (g->running ? GTCR_CST : 0);
     case GTCNT:
         return gpt_count(g);
+    case GTST:
+        gpt_flags(g);
+        return R(g, GTST);
     default:
         return R(g, ofs);
     }

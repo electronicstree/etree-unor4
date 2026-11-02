@@ -36,6 +36,8 @@
 #define SYSTEM          OFS(0x4001E000)
 #define ICU_IELSR       OFS(0x40006300)
 #define IR_BIT          (1u << 16)
+#define ELCR            OFS(0x40041000)
+#define ELSR(n)         OFS(0x40041010 + 4 * (n))   /* 0 GPT A, 1 GPT B */
 
 void ra4m1_add_block(RA4M1 *s, uint32_t addr, uint32_t size, RA4M1Read rd,
                      RA4M1Write wr, void *dev)
@@ -95,8 +97,20 @@ void ra4m1_event(RA4M1 *s, int event)
 {
     int n;
 
+    /* ELC: the event may start or clear timers */
+    if (s->regs[ELCR] & 0x80) {
+        for (n = 0; n < 2; n++) {
+            if (lduw_le_p(s->regs + ELSR(n)) == event) {
+                ra4m1_gpt_elc(s, n);
+            }
+        }
+    }
+    ra4m1_dmac_event(s, event);
     for (n = 0; n < RA4M1_NUM_IRQ; n++) {
         if ((s->ielsr[n] & 0x1FF) == (uint32_t)event) {
+            if ((s->ielsr[n] & RA4M1_IELSR_DTCE) && !ra4m1_dtc_event(s, n)) {
+                continue;   /* the DTC took it: no interrupt for the CPU */
+            }
             s->ielsr[n] |= IR_BIT;
             qemu_set_irq(qdev_get_gpio_in(DEVICE(&s->armv7m), n), 1);
         }

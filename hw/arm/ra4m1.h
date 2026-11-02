@@ -18,6 +18,7 @@
 #define RA4M1_MAX_BLOCKS    32
 #define RA4M1_NUM_GPT       8
 #define RA4M1_NUM_PIN_IRQ   16
+#define RA4M1_IELSR_DTCE    (1u << 24)
 
 typedef struct RA4M1 RA4M1;
 
@@ -77,6 +78,7 @@ typedef struct RA4M1Gpt {
     int64_t anchor_ns;
     uint64_t anchor_cnt, anchor_hz;
     uint64_t next_pos;      /* count position of the armed event */
+    uint64_t st_pos;        /* position the status flags are worked out up to */
 } RA4M1Gpt;
 
 /* I2C master */
@@ -146,6 +148,7 @@ struct RA4M1 {
     RA4M1Gpt gpt[RA4M1_NUM_GPT];
     uint8_t irqcr[RA4M1_NUM_PIN_IRQ];
     uint8_t dac[0x10];
+    uint8_t opamp[0x40];
     RA4M1Iic iic[2];
     RA4M1Spi spi;
     RA4M1Rtc rtc;
@@ -179,6 +182,10 @@ void ra4m1_gpt_init(RA4M1 *s);
 void ra4m1_gpt_reset(RA4M1 *s);
 void ra4m1_gpt_pins_changed(RA4M1 *s);
 void ra4m1_gpt_icu_changed(RA4M1 *s);
+void ra4m1_gpt_elc(RA4M1 *s, int source);
+bool ra4m1_dtc_event(RA4M1 *s, int line);
+bool ra4m1_dmac_listens(RA4M1 *s, int event);
+void ra4m1_dmac_event(RA4M1 *s, int event);
 void ra4m1_dac_init(RA4M1 *s);
 void ra4m1_dac_reset(RA4M1 *s);
 void ra4m1_bus_init(RA4M1 *s);

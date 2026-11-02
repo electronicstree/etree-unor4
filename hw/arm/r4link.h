@@ -103,6 +103,7 @@ enum
                               //   changes one BCK before the MSB) | 0x200 short frame sync (PCM) | 0x400 RX on
                               //   (the model reads DIN and answers every frame with E32_EV_I2S_RX)
     E32_EV_UART_BAUD = 23,    // a = uart 0..3, b = baud rate: the receiver needs it before the first TX byte
+    E32_EV_OPAMP    = 24,     // op-amp: a = output board pin, b = 1 on / 0 off, c = + pin | - pin << 8 (board pins)
     E32_EV_I2S_DATA = 22,     // one stereo frame: a = port, b = left, c = right (left-aligned to 32 bits: the
                               //   pins send the top "bits" bits, MSB first); ns = EXACT start of the frame
                               //   (frames follow each other without a gap while the clock runs)
