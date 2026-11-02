@@ -99,6 +99,27 @@ typedef struct RA4M1Spi {
     int idle;               /* clock level between transfers */
 } RA4M1Spi;
 
+/* RTC, calendar mode */
+typedef struct RA4M1Rtc {
+    RA4M1 *s;
+    QEMUTimer *sec_timer, *per_timer;
+    uint8_t regs[0x60];
+    int64_t sec_ns;         /* start of the current second */
+    int64_t per_ns;         /* next periodic interrupt */
+} RA4M1Rtc;
+
+/* CAN: mailbox mode */
+#define RA4M1_CAN_MB 32
+typedef struct RA4M1Can {
+    RA4M1 *s;
+    QEMUTimer *bus_timer;   /* bus-off recovery */
+    uint8_t regs[0x860];
+    int tec, rec, state;
+    bool warned;
+    uint32_t last_tx, last_pack;
+    uint64_t last_ps;
+} RA4M1Can;
+
 typedef struct RA4M1Port {
     uint16_t pdr, podr, eodr;
     uint16_t input;             /* level from outside */
@@ -127,6 +148,13 @@ struct RA4M1 {
     uint8_t dac[0x10];
     RA4M1Iic iic[2];
     RA4M1Spi spi;
+    RA4M1Rtc rtc;
+    RA4M1Can can;
+    uint8_t *dflash;
+    char *dflash_file;
+    bool dflash_dirty;
+    uint8_t faci[0x100];
+    uint16_t fentryr;
 };
 
 /* Pin drive state seen from outside */
@@ -156,6 +184,15 @@ void ra4m1_dac_reset(RA4M1 *s);
 void ra4m1_bus_init(RA4M1 *s);
 void ra4m1_bus_reset(RA4M1 *s);
 void ra4m1_bus_pins_changed(RA4M1 *s);
+void ra4m1_flash_init(RA4M1 *s, const char *file);
+void ra4m1_flash_reset(RA4M1 *s);
+void ra4m1_rtc_init(RA4M1 *s);
+void ra4m1_rtc_reset(RA4M1 *s);
+void ra4m1_can_init(RA4M1 *s);
+void ra4m1_can_reset(RA4M1 *s);
+void ra4m1_can_pins_changed(RA4M1 *s);
+void ra4m1_can_rx(RA4M1 *s, int dlc, uint32_t b, uint32_t d0, uint32_t d1);
+void ra4m1_can_done(RA4M1 *s, int kind, uint32_t b);
 
 void ra4m1_port_slice(RA4M1 *s);
 void ra4m1_port_input(RA4M1 *s, int port, int pin, int level);
@@ -175,6 +212,9 @@ void ra4m1_out_pull(RA4M1 *s, int port, int pin, bool on);
 /* Pins as port * 16 + pin, -1 = none. All -1: the bus lets go of its pins. */
 void ra4m1_out_buspins(RA4M1 *s, int bus, int p0, int p1, int p2, int idle);
 uint32_t ra4m1_bus_call(int type, int bus, uint32_t b, uint32_t c);
+/* port * 16 + pin -> board pin, 0 = not on this board */
+int ra4m1_board_pin(int code);
+void ra4m1_out_raw(int type, uint32_t a, uint32_t b, uint32_t c, uint32_t r);
 void ra4m1_out_uart(RA4M1 *s, int ch, uint8_t byte, uint32_t baud);
 void ra4m1_out_uart_cfg(RA4M1 *s, int ch, bool on, uint32_t baud);
 void G_NORETURN ra4m1_fail(const char *fmt, ...) G_GNUC_PRINTF(1, 2);

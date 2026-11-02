@@ -149,6 +149,18 @@ void ra4m1_out_dac(RA4M1 *s, int port, int pin, uint32_t value12)
     }
 }
 
+int ra4m1_board_pin(int code)
+{
+    return g_sh ? g_pin_of_code[code] : 0;
+}
+
+void ra4m1_out_raw(int type, uint32_t a, uint32_t b, uint32_t c, uint32_t r)
+{
+    if (g_sh) {
+        push(type, a, b, c, r);
+    }
+}
+
 /* The pull-up of a pin a peripheral owns (I2C lines) */
 void ra4m1_out_pull(RA4M1 *s, int port, int pin, bool on)
 {
@@ -305,6 +317,12 @@ static void apply_inputs(RA4M1 *s)
             break;
         case E32_EV_ADC:
             ra4m1_adc_input(s, e.a, e.b);
+            break;
+        case E32_EV_CAN_RX:
+            ra4m1_can_rx(s, e.a & 0xF, e.b, e.c, e.reserved);
+            break;
+        case E32_EV_CAN_DONE:
+            ra4m1_can_done(s, e.a, e.b);
             break;
         case E32_EV_EN:
             if (!e.b && !g_en_held) {

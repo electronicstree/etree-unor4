@@ -232,6 +232,9 @@ static void ra4m1_reset_regs(void *opaque)
     s->regs[SYSTEM + 0xA0] = 2;                    /* OPCCR */
     s->regs[SYSTEM + 0x4B1] = 0x10;                /* VBTSR: VBTBOK */
     memset(s->ielsr, 0, sizeof(s->ielsr));
+    ra4m1_rtc_reset(s);
+    ra4m1_flash_reset(s);
+    ra4m1_can_reset(s);
     ra4m1_bus_reset(s);     /* before the ports: buses and PWM off, then the pins float */
     ra4m1_gpt_reset(s);
     ra4m1_dac_reset(s);
@@ -370,6 +373,15 @@ static void ra4m1_init(MachineState *machine)
     ra4m1_gpt_init(s);
     ra4m1_dac_init(s);
     ra4m1_bus_init(s);
+    ra4m1_rtc_init(s);
+    ra4m1_can_init(s);
+    {
+        /* The file name may have spaces: it is the rest of the command line */
+        const char *cmd = machine->kernel_cmdline;
+        const char *df = cmd ? strstr(cmd, "dflash=") : NULL;
+
+        ra4m1_flash_init(s, df && df[7] ? df + 7 : NULL);
+    }
 
     ra4m1_reset_regs(s);
     qemu_register_reset(ra4m1_reset_regs, s);

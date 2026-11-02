@@ -227,6 +227,7 @@ static void pfs_write(RA4M1 *s, void *dev, uint32_t ofs, uint32_t v,
     if ((old ^ o->pfs[pin]) & PFS_OWNER) {
         ra4m1_gpt_pins_changed(s);
         ra4m1_bus_pins_changed(s);
+        ra4m1_can_pins_changed(s);
         if ((old & PFS_PMR) && !(o->pfs[pin] & PFS_PMR)) {
             /* The pin is plain again: its level must be sent even if unchanged */
             o->reported[pin] = 0xFF;
