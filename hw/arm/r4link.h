@@ -104,6 +104,8 @@ enum
                               //   (the model reads DIN and answers every frame with E32_EV_I2S_RX)
     E32_EV_UART_BAUD = 23,    // a = uart 0..3, b = baud rate: the receiver needs it before the first TX byte
     E32_EV_OPAMP    = 24,     // op-amp: a = output board pin, b = 1 on / 0 off, c = + pin | - pin << 8 (board pins)
+    E32_EV_MATRIX   = 25,     // the LED matrix changed: b = LEDs 0..31, c = 32..63, reserved = 64..95 (1 = lit);
+                              //   LED n = row * 12 + column, row 0 column 0 is top left with USB on the left
     E32_EV_I2S_DATA = 22,     // one stereo frame: a = port, b = left, c = right (left-aligned to 32 bits: the
                               //   pins send the top "bits" bits, MSB first); ns = EXACT start of the frame
                               //   (frames follow each other without a gap while the clock runs)
@@ -113,8 +115,7 @@ enum
     E32_EV_UART_RX  = 65,     // a = uart 0..2, b = byte
     E32_EV_ADC      = 66,     // a = ADC channel, b = raw value
     E32_EV_EN       = 67,     // b = level of the EN pin (0 = hold in reset)
-    E32_EV_TOUCH_V  = 68,     // a = board pin, b = touch pin voltage / (3V3 / 2) in 1/1000 (0..1000;
-                              //   1000 = not touched, 0 = pin at GND)
+    E32_EV_TOUCH_V  = 68,     // the LOVE pad on the board drawing: b = 0 touched / 1000 not touched
     E32_EV_EDGE     = 69,     // a = board pin, b = new level; ns = EXACT engine time of the edge
                               //   (only for pins asked by E32_EV_RMT_RXPIN)
     E32_EV_CAN_RX   = 70,     // CAN frame read from the RX pin (sent by another node), same fields

@@ -318,6 +318,9 @@ static void apply_inputs(RA4M1 *s)
         case E32_EV_ADC:
             ra4m1_adc_input(s, e.a, e.b);
             break;
+        case E32_EV_TOUCH_V:    /* the LOVE pad: b = 0 touched */
+            ra4m1_ctsu_love(s, e.b == 0);
+            break;
         case E32_EV_CAN_RX:
             ra4m1_can_rx(s, e.a & 0xF, e.b, e.c, e.reserved);
             break;

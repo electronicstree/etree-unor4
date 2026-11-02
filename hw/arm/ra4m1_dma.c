@@ -63,6 +63,7 @@ static bool dtc_info(hwaddr info, bool *chain, bool *done)
     int size = 1 << ((word >> 28) & 3), mode = (word >> 30) & 3;
     int n = 1, i;
     bool end = false;
+    uint32_t src0 = src, dst0 = dst;
 
     if (mode == 2) {            /* block: the low byte of length is the block size */
         n = length & 0xFF ? length & 0xFF : 256;
@@ -95,9 +96,14 @@ static bool dtc_info(hwaddr info, bool *chain, bool *done)
         length = (reload << 8) | lo;
         break;
     }
-    default:                    /* block */
+    default:                    /* block: the repeat area goes back to its start each block */
         blocks = (blocks - 1) & 0xFFFF;
         end = blocks == 0;
+        if (rep_src) {
+            src = src0;
+        } else {
+            dst = dst0;
+        }
         break;
     }
     mem_write(info + 4, src, 4);

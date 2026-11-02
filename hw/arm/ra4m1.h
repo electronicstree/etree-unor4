@@ -122,6 +122,24 @@ typedef struct RA4M1Can {
     uint64_t last_ps;
 } RA4M1Can;
 
+/* Touch */
+typedef struct RA4M1Ctsu {
+    RA4M1 *s;
+    QEMUTimer *timer;
+    uint8_t regs[0x24];
+    int phase, ts;
+    bool love;              /* the LOVE pad is touched */
+} RA4M1Ctsu;
+
+/* The board's LED matrix */
+typedef struct RA4M1Matrix {
+    QEMUTimer *timer;
+    int64_t lit_ns[96];     /* lit time of each LED in this window */
+    int64_t since;          /* the current LED came on at this time */
+    int cur;                /* the LED lit now, -1 none */
+    uint32_t shown[3];      /* the picture last sent */
+} RA4M1Matrix;
+
 typedef struct RA4M1Port {
     uint16_t pdr, podr, eodr;
     uint16_t input;             /* level from outside */
@@ -153,6 +171,8 @@ struct RA4M1 {
     RA4M1Spi spi;
     RA4M1Rtc rtc;
     RA4M1Can can;
+    RA4M1Ctsu ctsu;
+    RA4M1Matrix matrix;
     uint8_t *dflash;
     char *dflash_file;
     bool dflash_dirty;
@@ -195,6 +215,12 @@ void ra4m1_flash_init(RA4M1 *s, const char *file);
 void ra4m1_flash_reset(RA4M1 *s);
 void ra4m1_rtc_init(RA4M1 *s);
 void ra4m1_rtc_reset(RA4M1 *s);
+void ra4m1_matrix_init(RA4M1 *s);
+void ra4m1_matrix_reset(RA4M1 *s);
+void ra4m1_matrix_update(RA4M1 *s);
+void ra4m1_ctsu_init(RA4M1 *s);
+void ra4m1_ctsu_reset(RA4M1 *s);
+void ra4m1_ctsu_love(RA4M1 *s, bool touch);
 void ra4m1_can_init(RA4M1 *s);
 void ra4m1_can_reset(RA4M1 *s);
 void ra4m1_can_pins_changed(RA4M1 *s);

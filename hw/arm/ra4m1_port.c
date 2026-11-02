@@ -131,6 +131,9 @@ static void pcntr_set(RA4M1 *s, int p, int w, uint32_t v, uint32_t mask)
         return;
     }
     port_update(s, p);
+    if (p == 0 || p == 2) {
+        ra4m1_matrix_update(s);     /* these ports carry the LED matrix */
+    }
 }
 
 /* Bits of the 32-bit word for an access at byte offset ofs */
@@ -234,6 +237,9 @@ static void pfs_write(RA4M1 *s, void *dev, uint32_t ofs, uint32_t v,
         }
     }
     pin_update(s, p, pin);
+    if (p == 0 || p == 2) {
+        ra4m1_matrix_update(s);
+    }
 }
 
 void ra4m1_port_input(RA4M1 *s, int port, int pin, int level)

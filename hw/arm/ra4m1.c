@@ -249,6 +249,8 @@ static void ra4m1_reset_regs(void *opaque)
     ra4m1_rtc_reset(s);
     ra4m1_flash_reset(s);
     ra4m1_can_reset(s);
+    ra4m1_ctsu_reset(s);
+    ra4m1_matrix_reset(s);
     ra4m1_bus_reset(s);     /* before the ports: buses and PWM off, then the pins float */
     ra4m1_gpt_reset(s);
     ra4m1_dac_reset(s);
@@ -389,6 +391,8 @@ static void ra4m1_init(MachineState *machine)
     ra4m1_bus_init(s);
     ra4m1_rtc_init(s);
     ra4m1_can_init(s);
+    ra4m1_ctsu_init(s);
+    ra4m1_matrix_init(s);
     {
         /* The file name may have spaces: it is the rest of the command line */
         const char *cmd = machine->kernel_cmdline;
