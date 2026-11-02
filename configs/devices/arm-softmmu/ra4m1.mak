@@ -1,0 +1,1 @@
+CONFIG_RA4M1=y

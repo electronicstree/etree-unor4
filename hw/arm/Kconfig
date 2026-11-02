@@ -121,6 +121,13 @@ config NETDUINO2
     depends on TCG && ARM
     select STM32F205_SOC
 
+config RA4M1
+    bool
+    default y
+    depends on TCG && ARM
+    select ARM_V7M
+    select ARM_GICV5
+
 config NETDUINOPLUS2
     bool
     default y

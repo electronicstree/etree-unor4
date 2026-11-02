@@ -1,0 +1,182 @@
+/*
+ * Renesas RA4M1 machine: shared definitions.
+ *
+ * Copyright (c) 2026 electronicstree.com
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#ifndef HW_ARM_RA4M1_H
+#define HW_ARM_RA4M1_H
+
+#include "system/memory.h"
+#include "hw/arm/armv7m.h"
+#include "qemu/timer.h"
+
+#define RA4M1_PERIPH_BASE   0x40000000
+#define RA4M1_PERIPH_SIZE   0x800000
+#define RA4M1_NUM_IRQ       32
+#define RA4M1_NUM_PORTS     15
+#define RA4M1_MAX_BLOCKS    32
+#define RA4M1_NUM_GPT       8
+#define RA4M1_NUM_PIN_IRQ   16
+
+typedef struct RA4M1 RA4M1;
+
+typedef uint32_t (*RA4M1Read)(RA4M1 *s, void *dev, uint32_t ofs, unsigned size);
+typedef void (*RA4M1Write)(RA4M1 *s, void *dev, uint32_t ofs, uint32_t v,
+                           unsigned size);
+
+typedef struct RA4M1Block {
+    uint32_t base, size;    /* offset inside the peripheral window */
+    RA4M1Read read;
+    RA4M1Write write;
+    void *dev;
+} RA4M1Block;
+
+/* AGT: 16-bit down counter */
+typedef struct RA4M1Agt {
+    RA4M1 *s;
+    int ch;
+    int event;
+    QEMUTimer *timer;
+    uint16_t reload, count;  /* count: value when stopped / at the anchor */
+    uint16_t cma, cmb;
+    uint8_t cr, mr1, mr2, ioc, isr, cmsr, iosel;
+    bool running;
+    int64_t anchor_ns;       /* time of the last (re)start */
+    uint64_t anchor_hz;
+    uint64_t elapsed_ticks;  /* ticks from the anchor to the next underflow */
+} RA4M1Agt;
+
+/* SCI in asynchronous mode (no FIFO yet) */
+typedef struct RA4M1Sci {
+    RA4M1 *s;
+    int ch;
+    int ev_rxi, ev_txi, ev_tei, ev_eri;
+    QEMUTimer *timer;
+    uint8_t smr, brr, scr, tdr, ssr, rdr, scmr, semr, mddr;
+    uint8_t other[0x20];
+    uint8_t tsr;
+    bool tsr_busy, tdr_full;
+    GString *line;
+} RA4M1Sci;
+
+typedef struct RA4M1Adc {
+    RA4M1 *s;
+    QEMUTimer *timer;
+    uint32_t input[28];     /* outside voltage, 0..65535 = 0..reference */
+    uint8_t regs[0x100];
+} RA4M1Adc;
+
+/* GPT: general PWM timer */
+typedef struct RA4M1Gpt {
+    RA4M1 *s;
+    int ch;
+    QEMUTimer *timer;
+    uint32_t regs[0x100 / 4];
+    bool running;
+    int64_t anchor_ns;
+    uint64_t anchor_cnt, anchor_hz;
+    uint64_t next_pos;      /* count position of the armed event */
+} RA4M1Gpt;
+
+/* I2C master */
+typedef struct RA4M1Iic {
+    RA4M1 *s;
+    int ch;
+    QEMUTimer *timer;
+    uint8_t regs[0x18];
+    uint8_t tx, rx;
+    int op;                 /* the step the timer will do */
+    bool stop_req, addr_phase, reading, owned;
+} RA4M1Iic;
+
+/* SPI master */
+typedef struct RA4M1Spi {
+    uint8_t regs[0x40];
+    uint32_t rxq[4];        /* the library writes two words before it reads one */
+    int rx_head, rx_count;
+    bool owned;
+    int idle;               /* clock level between transfers */
+} RA4M1Spi;
+
+typedef struct RA4M1Port {
+    uint16_t pdr, podr, eodr;
+    uint16_t input;             /* level from outside */
+    uint32_t pfs[16];           /* config bits without PODR / PIDR / PDR */
+    uint8_t reported[16];       /* last pin state sent out */
+} RA4M1Port;
+
+struct RA4M1 {
+    MachineState *machine;
+    ARMv7MState armv7m;
+    MemoryRegion flash, sram, idcode, periph;
+    uint8_t *regs;              /* registers without a model: plain storage */
+    GHashTable *seen;
+    bool trace;
+
+    RA4M1Block block[RA4M1_MAX_BLOCKS];
+    int nblocks;
+
+    uint32_t ielsr[RA4M1_NUM_IRQ];
+    RA4M1Port port[RA4M1_NUM_PORTS];
+    RA4M1Agt agt[2];
+    RA4M1Sci sci[10];
+    RA4M1Adc adc;
+    RA4M1Gpt gpt[RA4M1_NUM_GPT];
+    uint8_t irqcr[RA4M1_NUM_PIN_IRQ];
+    uint8_t dac[0x10];
+    RA4M1Iic iic[2];
+    RA4M1Spi spi;
+};
+
+/* Pin drive state seen from outside */
+enum { RA_PIN_Z, RA_PIN_LOW, RA_PIN_HIGH, RA_PIN_PULLUP };
+
+void ra4m1_add_block(RA4M1 *s, uint32_t addr, uint32_t size, RA4M1Read rd,
+                     RA4M1Write wr, void *dev);
+void ra4m1_event(RA4M1 *s, int event);
+uint64_t ra4m1_pclk_hz(RA4M1 *s, char which);
+
+void ra4m1_port_init(RA4M1 *s);
+void ra4m1_port_reset(RA4M1 *s);
+void ra4m1_agt_init(RA4M1 *s);
+void ra4m1_agt_reset(RA4M1 *s);
+void ra4m1_sci_init(RA4M1 *s);
+void ra4m1_sci_reset(RA4M1 *s);
+void ra4m1_sci_rx(RA4M1 *s, int ch, uint8_t byte);
+void ra4m1_adc_init(RA4M1 *s);
+void ra4m1_adc_reset(RA4M1 *s);
+
+void ra4m1_gpt_init(RA4M1 *s);
+void ra4m1_gpt_reset(RA4M1 *s);
+void ra4m1_gpt_pins_changed(RA4M1 *s);
+void ra4m1_gpt_icu_changed(RA4M1 *s);
+void ra4m1_dac_init(RA4M1 *s);
+void ra4m1_dac_reset(RA4M1 *s);
+void ra4m1_bus_init(RA4M1 *s);
+void ra4m1_bus_reset(RA4M1 *s);
+void ra4m1_bus_pins_changed(RA4M1 *s);
+
+void ra4m1_port_slice(RA4M1 *s);
+void ra4m1_port_input(RA4M1 *s, int port, int pin, int level);
+void ra4m1_adc_input(RA4M1 *s, int channel, uint32_t frac16);
+
+/*
+ * The outside world: the link to the Proteus model. Without a link
+ * (-append link=...) these print a text log, for bring-up.
+ */
+void ra4m1_link_init(RA4M1 *s);
+void ra4m1_link_start(RA4M1 *s);
+void ra4m1_link_reset(RA4M1 *s);
+void ra4m1_out_pin(RA4M1 *s, int port, int pin, int state);
+void ra4m1_out_pwm(RA4M1 *s, int port, int pin, uint32_t duty1000, uint32_t hz);
+void ra4m1_out_dac(RA4M1 *s, int port, int pin, uint32_t value12);
+void ra4m1_out_pull(RA4M1 *s, int port, int pin, bool on);
+/* Pins as port * 16 + pin, -1 = none. All -1: the bus lets go of its pins. */
+void ra4m1_out_buspins(RA4M1 *s, int bus, int p0, int p1, int p2, int idle);
+uint32_t ra4m1_bus_call(int type, int bus, uint32_t b, uint32_t c);
+void ra4m1_out_uart(RA4M1 *s, int ch, uint8_t byte, uint32_t baud);
+void ra4m1_out_uart_cfg(RA4M1 *s, int ch, bool on, uint32_t baud);
+void G_NORETURN ra4m1_fail(const char *fmt, ...) G_GNUC_PRINTF(1, 2);
+
+#endif

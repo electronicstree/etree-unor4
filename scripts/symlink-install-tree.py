@@ -30,6 +30,7 @@ for source, dest in json.loads(out).items():
     except BaseException as e:
         if not isinstance(e, OSError) or e.errno != errno.EEXIST:
             if os.name == 'nt':
+                continue  # no symlink rights: the run-from-build bundle is not needed
                 print('Please enable Developer Mode to support soft link '
                       'without Administrator permission')
             print(f'error making symbolic link {dest}', file=sys.stderr)
