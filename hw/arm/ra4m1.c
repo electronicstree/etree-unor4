@@ -257,6 +257,7 @@ static void ra4m1_reset_regs(void *opaque)
     ra4m1_port_reset(s);
     ra4m1_agt_reset(s);
     ra4m1_sci_reset(s);
+    ra4m1_wifi_reset(s);
     ra4m1_adc_reset(s);
     ra4m1_link_reset(s);
 }
@@ -393,6 +394,7 @@ static void ra4m1_init(MachineState *machine)
     ra4m1_can_init(s);
     ra4m1_ctsu_init(s);
     ra4m1_matrix_init(s);
+    ra4m1_wifi_init(s, machine->kernel_cmdline);
     {
         /* The file name may have spaces: it is the rest of the command line */
         const char *cmd = machine->kernel_cmdline;

@@ -21,6 +21,10 @@
 #define SSR_FER     0x10
 #define SSR_PER     0x08
 #define SSR_TEND    0x04
+#define SSR_DR      0x01    /* FIFO mode: receive data ready */
+#define FCR_FM      0x0001
+#define FCR_RFRST   0x0002
+#define FCR_TFRST   0x0004
 
 /* Bits in one frame */
 static int frame_bits(RA4M1Sci *c)
@@ -81,17 +85,61 @@ static uint32_t sci_baud(RA4M1Sci *c)
     return ra4m1_pclk_hz(c->s, 'A') * 256 / clocks_per_bit_256(c);
 }
 
+static bool fifo_on(RA4M1Sci *c)
+{
+    return c->fcr & FCR_FM;
+}
+
+static int fifo_ttrg(RA4M1Sci *c)
+{
+    return (c->fcr >> 4) & 15;
+}
+
+/* FIFO mode: TDFE comes on when the TX FIFO holds TTRG bytes or fewer */
+static void fifo_tx_level(RA4M1Sci *c)
+{
+    if (c->txn <= fifo_ttrg(c) && !(c->ssr & SSR_TDRE)) {
+        c->ssr |= SSR_TDRE;
+        if (c->scr & SCR_TIE) {
+            ra4m1_event(c->s, c->ev_txi);
+        }
+    }
+}
+
 static void tx_load(RA4M1Sci *c)
 {
-    c->tsr = c->tdr;
-    c->tdr_full = false;
+    if (fifo_on(c)) {
+        c->tsr = c->txq[0];
+        c->txn--;
+        memmove(c->txq, c->txq + 1, c->txn);
+    } else {
+        c->tsr = c->tdr;
+        c->tdr_full = false;
+        c->ssr |= SSR_TDRE;
+    }
     c->tsr_busy = true;
-    c->ssr |= SSR_TDRE;
     c->ssr &= ~SSR_TEND;
     timer_mod(c->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + frame_ns(c));
-    ra4m1_out_uart(c->s, c->ch, c->tsr, sci_baud(c));
-    if (c->scr & SCR_TIE) {
+    if (c->ch == 1) {
+        ra4m1_wifi_rx(c->s, c->tsr);    /* Serial2 goes to the Wi-Fi module */
+    } else {
+        ra4m1_out_uart(c->s, c->ch, c->tsr, sci_baud(c));
+    }
+    if (fifo_on(c)) {
+        fifo_tx_level(c);
+    } else if (c->scr & SCR_TIE) {
         ra4m1_event(c->s, c->ev_txi);
+    }
+}
+
+/* FIFO mode: a byte written to FTDR */
+static void fifo_tx_write(RA4M1Sci *c, uint8_t v)
+{
+    if (c->txn < 16) {
+        c->txq[c->txn++] = v;
+    }
+    if (!c->tsr_busy) {
+        tx_load(c);
     }
 }
 
@@ -100,7 +148,7 @@ static void tx_done(void *opaque)
     RA4M1Sci *c = opaque;
 
     c->tsr_busy = false;
-    if (c->tdr_full) {
+    if (fifo_on(c) ? c->txn > 0 : c->tdr_full) {
         tx_load(c);
     } else {
         c->ssr |= SSR_TEND;
@@ -117,6 +165,23 @@ void ra4m1_sci_rx(RA4M1 *s, int ch, uint8_t byte)
     if (!(c->scr & SCR_RE)) {
         return;
     }
+    if (fifo_on(c)) {
+        if (c->rxn >= 16) {
+            c->lsr |= 1;
+            c->ssr |= SSR_ORER;
+            if (c->scr & SCR_RIE) {
+                ra4m1_event(s, c->ev_eri);
+            }
+            return;
+        }
+        /* RXI for every byte (the trigger level and the DR time-out are not modelled) */
+        c->rxq[c->rxn++] = byte;
+        c->ssr |= SSR_RDRF | SSR_DR;
+        if (c->scr & SCR_RIE) {
+            ra4m1_event(s, c->ev_rxi);
+        }
+        return;
+    }
     if (c->ssr & SSR_RDRF) {
         c->ssr |= SSR_ORER;
         if (c->scr & SCR_RIE) {
@@ -129,6 +194,86 @@ void ra4m1_sci_rx(RA4M1 *s, int ch, uint8_t byte)
     if (c->scr & SCR_RIE) {
         ra4m1_event(s, c->ev_rxi);
     }
+}
+
+int64_t ra4m1_sci_frame_ns(RA4M1 *s, int ch)
+{
+    return frame_ns(&s->sci[ch]);
+}
+
+/* The receiver is on and its last byte has been read */
+bool ra4m1_sci_rx_ready(RA4M1 *s, int ch)
+{
+    RA4M1Sci *c = &s->sci[ch];
+
+    if (!(c->scr & SCR_RE)) {
+        return false;
+    }
+    return fifo_on(c) ? c->rxn < 16 : !(c->ssr & SSR_RDRF);
+}
+
+static uint8_t fifo_rx_read(RA4M1Sci *c)
+{
+    uint8_t v = 0;
+
+    if (c->rxn > 0) {
+        v = c->rxq[0];
+        c->rxn--;
+        memmove(c->rxq, c->rxq + 1, c->rxn);
+    }
+    return v;
+}
+
+static void fcr_write(RA4M1Sci *c, uint16_t v)
+{
+    if (v & FCR_RFRST) {
+        c->rxn = 0;
+    }
+    if (v & FCR_TFRST) {
+        c->txn = 0;
+    }
+    c->fcr = v & ~(FCR_RFRST | FCR_TFRST);     /* the reset bits clear themselves */
+    if (fifo_on(c) && c->txn <= fifo_ttrg(c)) {
+        c->ssr |= SSR_TDRE;
+    }
+}
+
+/* FIFO registers are 16 bits wide: their value is not split into bytes */
+static bool fifo_read16(RA4M1Sci *c, uint32_t ofs, uint32_t *v)
+{
+    switch (ofs) {
+    case 0x10:
+        *v = fifo_rx_read(c);
+        return true;
+    case 0x14:
+        *v = c->fcr;
+        return true;
+    case 0x16:
+        *v = c->rxn | c->txn << 8;
+        return true;
+    case 0x18:
+        *v = c->lsr;
+        return true;
+    }
+    return false;
+}
+
+static bool fifo_write16(RA4M1Sci *c, uint32_t ofs, uint32_t v)
+{
+    switch (ofs) {
+    case 0x0E:
+        if (fifo_on(c)) {
+            fifo_tx_write(c, v);
+        }
+        return true;
+    case 0x14:
+        fcr_write(c, v);
+        return true;
+    case 0x18:
+        c->lsr &= v;
+        return true;
+    }
+    return false;
 }
 
 static uint8_t sci_read8(RA4M1Sci *c, uint32_t ofs)
@@ -151,8 +296,20 @@ static uint8_t sci_read8(RA4M1Sci *c, uint32_t ofs)
         return c->scmr;
     case 7:
         return c->semr;
+    case 0x11:
+        return fifo_on(c) ? fifo_rx_read(c) : c->other[ofs];   /* FRDRL */
     case 0x12:
         return c->mddr;
+    case 0x14:
+        return c->fcr;
+    case 0x15:
+        return c->fcr >> 8;
+    case 0x16:
+        return c->rxn;
+    case 0x17:
+        return c->txn;
+    case 0x18:
+        return c->lsr;
     default:
         return c->other[ofs];
     }
@@ -183,6 +340,10 @@ static void sci_write8(RA4M1Sci *c, uint32_t ofs, uint8_t v)
         if ((v & SCR_TE) && (v & SCR_TIE) && (c->ssr & SSR_TDRE) &&
             !(old & SCR_TE)) {
             ra4m1_event(c->s, c->ev_txi);
+        } else if (fifo_on(c) && (v & SCR_TE) && (v & SCR_TIE) &&
+                   !(old & SCR_TIE) && (c->ssr & SSR_TDRE)) {
+            /* FIFO mode: TXI as long as TDFE and TIE are both on */
+            ra4m1_event(c->s, c->ev_txi);
         }
         if ((v & SCR_TEIE) && !(old & SCR_TEIE) && (c->ssr & SSR_TEND) &&
             (v & SCR_TE)) {
@@ -205,6 +366,20 @@ static void sci_write8(RA4M1Sci *c, uint32_t ofs, uint8_t v)
         }
         break;
     case 4:
+        if (fifo_on(c)) {
+            /* Flags cleared by writing 0, but only once their cause is gone */
+            uint8_t clr = ~v & (SSR_TDRE | SSR_RDRF | SSR_ORER | SSR_FER |
+                                SSR_PER | SSR_DR);
+
+            if (c->txn <= fifo_ttrg(c)) {
+                clr &= ~SSR_TDRE;
+            }
+            if (c->rxn > 0) {
+                clr &= ~(SSR_RDRF | SSR_DR);
+            }
+            c->ssr &= ~clr;
+            break;
+        }
         /* Error flags and RDRF are cleared by writing 0 */
         c->ssr &= v | ~(SSR_ORER | SSR_FER | SSR_PER | SSR_RDRF);
         break;
@@ -214,8 +389,24 @@ static void sci_write8(RA4M1Sci *c, uint32_t ofs, uint8_t v)
     case 7:
         c->semr = v;
         break;
+    case 0x0E:
+        break;                      /* FTDRH: MPBT only */
+    case 0x0F:
+        if (fifo_on(c)) {
+            fifo_tx_write(c, v);    /* FTDRL */
+        }
+        break;
     case 0x12:
         c->mddr = v;
+        break;
+    case 0x14:
+        fcr_write(c, (c->fcr & 0xFF00) | v);
+        break;
+    case 0x15:
+        fcr_write(c, (c->fcr & 0x00FF) | v << 8);
+        break;
+    case 0x18:
+        c->lsr &= v;
         break;
     default:
         c->other[ofs] = v;
@@ -228,6 +419,9 @@ static uint32_t sci_read(RA4M1 *s, void *dev, uint32_t ofs, unsigned size)
     uint32_t v = 0;
     unsigned i;
 
+    if (size == 2 && fifo_read16(dev, ofs, &v)) {
+        return v;
+    }
     for (i = 0; i < size; i++) {
         v |= (uint32_t)sci_read8(dev, ofs + i) << (8 * i);
     }
@@ -239,6 +433,9 @@ static void sci_write(RA4M1 *s, void *dev, uint32_t ofs, uint32_t v,
 {
     unsigned i;
 
+    if (size == 2 && fifo_write16(dev, ofs, v)) {
+        return;
+    }
     for (i = 0; i < size; i++) {
         sci_write8(dev, ofs + i, v >> (8 * i));
     }
@@ -262,6 +459,9 @@ void ra4m1_sci_reset(RA4M1 *s)
         c->scmr = 0xF2;
         c->mddr = 0xFF;
         c->tsr_busy = c->tdr_full = false;
+        c->fcr = 0xF800;
+        c->lsr = 0;
+        c->txn = c->rxn = 0;
         memset(c->other, 0, sizeof(c->other));
     }
 }

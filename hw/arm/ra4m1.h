@@ -59,6 +59,11 @@ typedef struct RA4M1Sci {
     uint8_t tsr;
     bool tsr_busy, tdr_full;
     GString *line;
+    /* FIFO mode (FCR.FM = 1, SCI0 / SCI1): 16 entries each way */
+    uint16_t fcr;
+    uint8_t lsr;
+    uint8_t txq[16], rxq[16];
+    int txn, rxn;
 } RA4M1Sci;
 
 typedef struct RA4M1Adc {
@@ -195,6 +200,11 @@ void ra4m1_agt_reset(RA4M1 *s);
 void ra4m1_sci_init(RA4M1 *s);
 void ra4m1_sci_reset(RA4M1 *s);
 void ra4m1_sci_rx(RA4M1 *s, int ch, uint8_t byte);
+int64_t ra4m1_sci_frame_ns(RA4M1 *s, int ch);
+bool ra4m1_sci_rx_ready(RA4M1 *s, int ch);
+void ra4m1_wifi_init(RA4M1 *s, const char *cmdline);
+void ra4m1_wifi_reset(RA4M1 *s);
+void ra4m1_wifi_rx(RA4M1 *s, uint8_t byte);
 void ra4m1_adc_init(RA4M1 *s);
 void ra4m1_adc_reset(RA4M1 *s);
 
