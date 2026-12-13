@@ -8,7 +8,7 @@
  * interrupt of the same line, as on the chip, where the next event is a whole
  * byte later. Polled SPI runs inside the register access.
  *
- * Not modelled: I2C slave mode, 10-bit addresses, arbitration, clock timeouts;
+ * I2C slave mode: see below. Not modelled: 10-bit addresses, arbitration, clock timeouts;
  * SPI slave mode, hardware SSL pins, parity, and interrupts other than RXI / TXI.
  *
  * Copyright (c) 2026 electronicstree.com
@@ -97,12 +97,21 @@ static void iic_set(RA4M1Iic *c, uint8_t flags)
     iic_events(c, rising);
 }
 
-/* The chip's SCL / SDA pins on this board: only IIC1 on P100 / P101 (A5 / A4) */
+/*
+ * The chip's SCL / SDA pins on this board: IIC1 on P100 / P101 (A5 / A4,
+ * Wire), IIC0 on P400 / P401 (the Qwiic connector, Wire1). SCL is pin 0 and
+ * SDA pin 1 of the port in both cases.
+ */
+static int iic_port(int ch)
+{
+    return ch ? 1 : 4;
+}
+
 static bool iic_pins_ok(RA4M1 *s, int ch)
 {
-    uint32_t scl = s->port[1].pfs[0], sda = s->port[1].pfs[1];
+    uint32_t scl = s->port[iic_port(ch)].pfs[0], sda = s->port[iic_port(ch)].pfs[1];
 
-    return ch == 1 && (scl & PFS_PMR) && (sda & PFS_PMR) &&
+    return (scl & PFS_PMR) && (sda & PFS_PMR) &&
            ((scl >> 24) & 0x1F) == PSEL_IIC && ((sda >> 24) & 0x1F) == PSEL_IIC;
 }
 
@@ -122,7 +131,7 @@ static uint32_t iic_call(RA4M1Iic *c, int op, uint32_t data)
     }
     if (!c->owned) {
         c->owned = true;
-        ra4m1_out_buspins(c->s, c->ch, 1 * 16 + 0, 1 * 16 + 1, -1, 0);
+        ra4m1_out_buspins(c->s, c->ch, iic_port(c->ch) * 16 + 0, iic_port(c->ch) * 16 + 1, -1, 0);
     }
     return ra4m1_bus_call(E32_EV_I2C, c->ch, op | (data << 8), iic_hz(c));
 }
@@ -192,6 +201,235 @@ static void iic_arm(RA4M1Iic *c, int op)
     timer_mod(c->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + IIC_STEP_NS);
 }
 
+/* ---- I2C slave (Wire.begin(address), FSP r_iic_slave) ----
+ *
+ * The model is the slave on the wires: it ACKs our address and every byte the
+ * master writes, and sends the bytes we give it, holding SCL low (clock
+ * stretching) while it has none, as the RA4M1 does. Its reports (START +
+ * address, byte received, byte sent + the master's ACK, STOP) are queued here
+ * and given to the CPU one at a time, in the chip's order: the address byte in
+ * ICDRR (RDRF, the driver's dummy read), each data byte (RDRF), a repeated
+ * START or a STOP (flag + ERI). The next one waits until the driver has taken
+ * the last one, so a slow sketch loses nothing (the chip would stretch SCL).
+ * Sending: what the driver writes to ICDRT goes to the model at once, two
+ * bytes ahead at most (ICDRT + shift register); TEND and ICMR3.ACKBR follow
+ * the master's ACK / NACK of each byte.
+ */
+#define ICMR3       0x04
+#define ICSR1       0x08
+#define SARL0       0x0A
+#define CR1_ICE     0x80
+#define SER_SAR0E   0x01
+#define SR1_AAS0    0x01
+#define MR3_ACKBR   0x04
+
+enum { SQ_ADDR, SQ_ADDR_RS, SQ_RSTART, SQ_BYTE, SQ_STOP };
+
+static void slave_kick(RA4M1Iic *c)
+{
+    if (c->sq_n && !timer_pending(c->stimer)) {
+        timer_mod(c->stimer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + IIC_STEP_NS);
+    }
+}
+
+static void slave_push(RA4M1Iic *c, int kind, int data)
+{
+    if (c->sq_n < (int)ARRAY_SIZE(c->sq)) {
+        c->sq[(c->sq_head + c->sq_n) % ARRAY_SIZE(c->sq)] = kind << 8 | (data & 0xFF);
+        c->sq_n++;
+    }
+    slave_kick(c);
+}
+
+static void slave_tx_to_model(RA4M1Iic *c, uint8_t v)
+{
+    ra4m1_out_raw(E32_EV_I2CS_TX, c->ch, v, 0, 0);
+    c->s_pending++;
+}
+
+/* Nothing left to send for this transaction */
+static void slave_tx_clear(RA4M1Iic *c)
+{
+    if (c->s_pending || c->s_txd_full) {
+        ra4m1_out_raw(E32_EV_I2CS_TX, c->ch, 0x100, 0, 0);
+    }
+    c->s_pending = 0;
+    c->s_txd_full = false;
+    c->s_tdre_after_addr = false;
+}
+
+/* Gives the next queued bus event to the CPU, when it has taken the last one */
+static void slave_pump(void *opaque)
+{
+    RA4M1Iic *c = opaque;
+
+    while (c->sq_n) {
+        uint8_t sr = c->regs[ICSR2];
+        uint16_t it;
+        int kind, data;
+
+        /* The driver has not yet read the last byte / cleared a flag it was told about */
+        if ((sr & SR2_RDRF) || (sr & (SR2_START | SR2_STOP) & eri_flags(c->regs[ICIER]))) {
+            return;
+        }
+        it = c->sq[c->sq_head];
+        c->sq_head = (c->sq_head + 1) % ARRAY_SIZE(c->sq);
+        c->sq_n--;
+        kind = it >> 8;
+        data = it & 0xFF;
+        switch (kind) {
+        case SQ_RSTART:             /* repeated START: closes the last transaction */
+            slave_tx_clear(c);
+            c->regs[ICCR2] &= ~CR2_TRS;
+            c->regs[ICSR2] &= ~(SR2_TDRE | SR2_TEND);
+            iic_set(c, SR2_START);
+            break;
+        case SQ_ADDR:
+        case SQ_ADDR_RS:
+            c->s_active = true;
+            c->s_rw = data & 1;
+            c->regs[ICSR1] |= SR1_AAS0;
+            c->regs[ICCR2] |= CR2_BBSY;
+            c->regs[ICCR2] = (c->regs[ICCR2] & ~CR2_TRS) | (c->s_rw ? CR2_TRS : 0);
+            c->regs[ICMR3] &= ~MR3_ACKBR;
+            if (kind == SQ_ADDR) {
+                c->regs[ICSR2] |= SR2_START;    /* the driver's first RXI clears it */
+            }
+            c->s_tdre_after_addr = c->s_rw;
+            c->rx = data;                       /* the address byte: a dummy read */
+            iic_set(c, SR2_RDRF);
+            break;
+        case SQ_BYTE:
+            c->rx = data;
+            iic_set(c, SR2_RDRF);
+            break;
+        case SQ_STOP:
+            slave_tx_clear(c);
+            c->s_active = false;
+            c->regs[ICSR1] &= ~SR1_AAS0;
+            c->regs[ICCR2] &= ~(CR2_BBSY | CR2_TRS);
+            c->regs[ICSR2] &= ~(SR2_TDRE | SR2_TEND);
+            iic_set(c, SR2_STOP);
+            break;
+        }
+        /* a flag the driver must clear stops the queue for now */
+    }
+}
+
+/* Slave on / off, after the driver changed ICCR1, ICSER or SARL0 */
+static void slave_conf(RA4M1Iic *c)
+{
+    int addr = c->regs[SARL0] >> 1;
+    bool on = (c->regs[ICCR1] & CR1_ICE) && !(c->regs[ICCR1] & CR1_IICRST) &&
+              (c->regs[ICSER] & SER_SAR0E) && addr && !(c->regs[ICCR2] & CR2_MST) &&
+              iic_pins_ok(c->s, c->ch);
+
+    if (on == c->slave_on && (!on || addr == c->slave_addr)) {
+        return;
+    }
+    c->slave_on = on;
+    c->slave_addr = addr;
+    c->sq_n = c->sq_head = 0;
+    c->s_active = false;
+    c->s_pending = 0;
+    c->s_txd_full = false;
+    c->s_tdre_after_addr = false;
+    timer_del(c->stimer);
+    if (on && !c->owned) {
+        c->owned = true;
+        ra4m1_out_buspins(c->s, c->ch, iic_port(c->ch) * 16 + 0, iic_port(c->ch) * 16 + 1, -1, 0);
+    }
+    /* 0x40000000: clock stretching while sending (the model holds SCL low) */
+    ra4m1_out_raw(E32_EV_I2CS_CONF, c->ch, on ? 0xC0000000u | addr : 0, 0, 0);
+}
+
+/* A bus report from the model: op 0 START + address (data 1 = master reads),
+ * 1 byte received, 2 byte sent (bit 16 = the master's NACK), 3 STOP */
+void ra4m1_iic_slave_event(RA4M1 *s, int bus, uint32_t b)
+{
+    RA4M1Iic *c;
+    int op = b & 0xFF, data = (b >> 8) & 0xFF;
+
+    if (bus < 0 || bus > 1) {
+        return;
+    }
+    c = &s->iic[bus];
+    if (!c->slave_on) {
+        return;
+    }
+    switch (op) {
+    case 0: {
+        /* a START while addressed (the last event is not a STOP) is a repeated START */
+        bool rs = c->sq_n ?
+            (c->sq[(c->sq_head + c->sq_n - 1) % ARRAY_SIZE(c->sq)] >> 8) != SQ_STOP :
+            c->s_active;
+
+        if (rs) {
+            slave_push(c, SQ_RSTART, 0);
+            slave_push(c, SQ_ADDR_RS, c->slave_addr << 1 | (data & 1));
+        } else {
+            slave_push(c, SQ_ADDR, c->slave_addr << 1 | (data & 1));
+        }
+        break;
+    }
+    case 1:
+        slave_push(c, SQ_BYTE, data);
+        break;
+    case 2:
+        if (c->s_pending > 0) {
+            c->s_pending--;
+        }
+        if (b & 0x10000) {
+            c->regs[ICMR3] |= MR3_ACKBR;
+            iic_set(c, SR2_NACKF);
+        } else {
+            c->regs[ICMR3] &= ~MR3_ACKBR;
+        }
+        if (!(b & 0x10000) && c->s_active && c->s_rw) {
+            /* the model took a byte: ICDRT moves on (or there is room), TDRE */
+            if (c->s_txd_full) {
+                c->s_txd_full = false;
+                slave_tx_to_model(c, c->s_txd);
+            }
+            iic_set(c, SR2_TDRE);
+        }
+        if (!c->s_pending && !c->s_txd_full) {
+            iic_set(c, SR2_TEND);
+        }
+        break;
+    case 3:
+        slave_push(c, SQ_STOP, 0);
+        break;
+    }
+}
+
+/* The driver wrote ICDRT while the master reads from us */
+static void slave_write_dr(RA4M1Iic *c, uint8_t v)
+{
+    c->regs[ICSR2] &= ~(SR2_TDRE | SR2_TEND);
+    if (c->s_pending < 2) {
+        slave_tx_to_model(c, v);
+        if (c->s_pending < 2) {
+            iic_set(c, SR2_TDRE);       /* room for one more */
+        }
+    } else {
+        c->s_txd = v;
+        c->s_txd_full = true;
+    }
+}
+
+/* The driver read ICDRR */
+static uint8_t slave_read_dr(RA4M1Iic *c)
+{
+    c->regs[ICSR2] &= ~SR2_RDRF;
+    if (c->s_tdre_after_addr) {         /* master reads: TDRE after the address byte */
+        c->s_tdre_after_addr = false;
+        iic_set(c, SR2_TDRE);
+    }
+    slave_kick(c);
+    return c->rx;
+}
+
 static uint32_t iic_read8(RA4M1Iic *c, uint32_t ofs)
 {
     uint8_t v;
@@ -200,6 +438,9 @@ static uint32_t iic_read8(RA4M1Iic *c, uint32_t ofs)
     case ICCR1:
         return c->regs[ICCR1] | 0x0F;   /* SCL and SDA read high when idle */
     case ICDRR:
+        if (c->slave_on && !(c->regs[ICCR2] & CR2_MST)) {
+            return slave_read_dr(c);
+        }
         v = c->rx;
         c->regs[ICSR2] &= ~SR2_RDRF;
         /* Reading the byte starts the next one, unless a STOP or START was asked */
@@ -227,6 +468,12 @@ static void iic_write8(RA4M1Iic *c, uint32_t ofs, uint8_t v)
             c->reading = false;
             c->addr_phase = false;
         }
+        slave_conf(c);
+        break;
+    case ICSER:
+    case SARL0:
+        c->regs[ofs] = v;
+        slave_conf(c);
         break;
     case ICCR2:
         if (v & (CR2_ST | CR2_RS)) {
@@ -250,12 +497,19 @@ static void iic_write8(RA4M1Iic *c, uint32_t ofs, uint8_t v)
         c->regs[ICIER] = now;
         iic_events(c, c->regs[ICSR2]);
         c->regs[ICIER] = v;
+        slave_kick(c);
         break;
     }
     case ICSR2:                         /* flags are cleared by writing 0 */
         c->regs[ICSR2] &= v | SR2_TDRE;
+        slave_kick(c);
         break;
     case ICDRT:
+        if (c->slave_on && c->s_active && c->s_rw) {
+            c->regs[ICDRT] = v;
+            slave_write_dr(c, v);
+            break;
+        }
         c->regs[ICDRT] = v;
         c->tx = v;
         c->regs[ICSR2] &= ~(SR2_TDRE | SR2_TEND);
@@ -293,6 +547,12 @@ static void iic_write(RA4M1 *s, void *dev, uint32_t ofs, uint32_t v,
 static void iic_reset(RA4M1Iic *c)
 {
     timer_del(c->timer);
+    timer_del(c->stimer);
+    if (c->slave_on) {
+        ra4m1_out_raw(E32_EV_I2CS_CONF, c->ch, 0, 0, 0);
+    }
+    c->slave_on = c->s_active = c->s_txd_full = c->s_tdre_after_addr = false;
+    c->s_pending = c->sq_n = c->sq_head = 0;
     c->op = OP_NONE;
     c->stop_req = false;
     c->reading = false;
@@ -512,6 +772,7 @@ void ra4m1_bus_init(RA4M1 *s)
         s->iic[i].s = s;
         s->iic[i].ch = i;
         s->iic[i].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, iic_step, &s->iic[i]);
+        s->iic[i].stimer = timer_new_ns(QEMU_CLOCK_VIRTUAL, slave_pump, &s->iic[i]);
         ra4m1_add_block(s, 0x40053000 + i * 0x100, 0x18, iic_read, iic_write,
                         &s->iic[i]);
     }

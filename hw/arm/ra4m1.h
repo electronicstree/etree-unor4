@@ -69,7 +69,8 @@ typedef struct RA4M1Sci {
 typedef struct RA4M1Adc {
     RA4M1 *s;
     QEMUTimer *timer;
-    uint32_t input[28];     /* outside voltage, 0..65535 = 0..reference */
+    uint32_t input[28];     /* outside voltage, 0..65535 = 0..AVCC (the 5V rail) */
+    uint32_t avcc_uv, aref_uv;  /* the rail and the AREF pin, microvolts */
     uint8_t regs[0x100];
 } RA4M1Adc;
 
@@ -95,6 +96,13 @@ typedef struct RA4M1Iic {
     uint8_t tx, rx;
     int op;                 /* the step the timer will do */
     bool stop_req, addr_phase, reading, owned;
+    /* Slave mode (Wire.begin(address)): bus events from the model, given to the CPU in order */
+    QEMUTimer *stimer;
+    bool slave_on, s_active, s_rw, s_tdre_after_addr, s_txd_full;
+    int slave_addr, s_pending;   /* bytes in the model's TX FIFO */
+    uint8_t s_txd;               /* ICDRT waiting for room in the model */
+    uint16_t sq[64];             /* queue: kind << 8 | data */
+    int sq_head, sq_n;
 } RA4M1Iic;
 
 /* SPI master */
@@ -145,6 +153,24 @@ typedef struct RA4M1Matrix {
     uint32_t shown[3];      /* the picture last sent */
 } RA4M1Matrix;
 
+/* Watchdog (register-start mode) */
+typedef struct RA4M1Wdt {
+    QEMUTimer *timer;
+    uint16_t cr, sr;
+    uint8_t rr, rcr, cstpr;
+    bool started;           /* first refresh done: WDTCR is fixed */
+    bool running;
+    int64_t start_ns;       /* last refresh */
+} RA4M1Wdt;
+
+/* Why the chip was last reset: sets RSTSR0 / RSTSR1 after the reset */
+enum {
+    RA4M1_RESET_SOFTWARE,   /* SYSRESETREQ (NVIC_SystemReset): the default */
+    RA4M1_RESET_POWERON,
+    RA4M1_RESET_PIN,
+    RA4M1_RESET_WDT,
+};
+
 typedef struct RA4M1Port {
     uint16_t pdr, podr, eodr;
     uint16_t input;             /* level from outside */
@@ -178,6 +204,9 @@ struct RA4M1 {
     RA4M1Can can;
     RA4M1Ctsu ctsu;
     RA4M1Matrix matrix;
+    RA4M1Wdt wdt;
+    int reset_cause;            /* RA4M1_RESET_*, for the next reset */
+    uint8_t rstsr2;             /* CWSF: kept over every reset but power-on */
     uint8_t *dflash;
     char *dflash_file;
     bool dflash_dirty;
@@ -202,6 +231,8 @@ void ra4m1_sci_reset(RA4M1 *s);
 void ra4m1_sci_rx(RA4M1 *s, int ch, uint8_t byte);
 int64_t ra4m1_sci_frame_ns(RA4M1 *s, int ch);
 bool ra4m1_sci_rx_ready(RA4M1 *s, int ch);
+void ra4m1_wdt_init(RA4M1 *s);
+void ra4m1_wdt_reset(RA4M1 *s);
 void ra4m1_wifi_init(RA4M1 *s, const char *cmdline);
 void ra4m1_wifi_reset(RA4M1 *s);
 void ra4m1_wifi_rx(RA4M1 *s, uint8_t byte);
@@ -221,6 +252,7 @@ void ra4m1_dac_reset(RA4M1 *s);
 void ra4m1_bus_init(RA4M1 *s);
 void ra4m1_bus_reset(RA4M1 *s);
 void ra4m1_bus_pins_changed(RA4M1 *s);
+void ra4m1_iic_slave_event(RA4M1 *s, int bus, uint32_t b);
 void ra4m1_flash_init(RA4M1 *s, const char *file);
 void ra4m1_flash_reset(RA4M1 *s);
 void ra4m1_rtc_init(RA4M1 *s);

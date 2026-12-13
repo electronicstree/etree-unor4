@@ -7,7 +7,7 @@ arm_common_ss.add(when: 'CONFIG_INTEGRATOR', if_true: files('integratorcp.c'))
 arm_common_ss.add(when: 'CONFIG_MICROBIT', if_true: files('microbit.c'))
 arm_common_ss.add(when: 'CONFIG_MPS3R', if_true: files('mps3r.c'))
 arm_common_ss.add(when: 'CONFIG_MUSICPAL', if_true: [files('musicpal.c')])
-arm_common_ss.add(when: 'CONFIG_RA4M1', if_true: files('ra4m1.c', 'ra4m1_port.c', 'ra4m1_agt.c', 'ra4m1_sci.c', 'ra4m1_adc.c', 'ra4m1_gpt.c', 'ra4m1_dac.c', 'ra4m1_bus.c', 'ra4m1_flash.c', 'ra4m1_rtc.c', 'ra4m1_can.c', 'ra4m1_dma.c', 'ra4m1_ctsu.c', 'ra4m1_matrix.c', 'ra4m1_wifi.c', 'ra4m1_link.c'))
+arm_common_ss.add(when: 'CONFIG_RA4M1', if_true: files('ra4m1.c', 'ra4m1_port.c', 'ra4m1_agt.c', 'ra4m1_sci.c', 'ra4m1_adc.c', 'ra4m1_gpt.c', 'ra4m1_dac.c', 'ra4m1_bus.c', 'ra4m1_flash.c', 'ra4m1_rtc.c', 'ra4m1_can.c', 'ra4m1_dma.c', 'ra4m1_ctsu.c', 'ra4m1_matrix.c', 'ra4m1_wifi.c', 'ra4m1_wdt.c', 'ra4m1_link.c'))
 # Wi-Fi: SChannel (TLS) and the Windows certificate store, both Windows system libraries
 arm_common_ss.add(when: 'CONFIG_RA4M1', if_true: [cc.find_library('secur32'), cc.find_library('crypt32')])
 

@@ -12,6 +12,7 @@
 #include "system/address-spaces.h"
 #include "system/system.h"
 #include "system/reset.h"
+#include "system/runstate.h"
 #include "hw/core/boards.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
@@ -233,11 +234,47 @@ static const MemoryRegionOps periph_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 4, .unaligned = true },
 };
 
+/* The chip runs: from now on a reset is a software reset unless told otherwise */
+static void ra4m1_runstate(void *opaque, bool running, RunState state)
+{
+    RA4M1 *s = opaque;
+
+    if (running && s->reset_cause == RA4M1_RESET_POWERON) {
+        s->reset_cause = RA4M1_RESET_SOFTWARE;
+    }
+}
+
 static void ra4m1_reset_regs(void *opaque)
 {
     RA4M1 *s = opaque;
 
+    /* CWSF (RSTSR2 bit 0) survives every reset but power-on */
+    if (s->reset_cause != RA4M1_RESET_POWERON) {
+        s->rstsr2 = s->regs[SYSTEM + 0x411] & 1;
+    } else {
+        s->rstsr2 = 0;
+    }
     memset(s->regs, 0, RA4M1_PERIPH_SIZE);
+    /* Reset status: RSTSR0.PORF power-on, RSTSR1 bit 1 WDTRF, bit 2 SWRF; the RESET pin clears all */
+    switch (s->reset_cause) {
+    case RA4M1_RESET_POWERON:
+        s->regs[SYSTEM + 0x410] = 0x01;
+        break;
+    case RA4M1_RESET_WDT:
+        s->regs[SYSTEM + 0xC0] = 0x02;
+        break;
+    case RA4M1_RESET_SOFTWARE:
+        s->regs[SYSTEM + 0xC0] = 0x04;
+        break;
+    default:
+        break;
+    }
+    s->regs[SYSTEM + 0x411] = s->rstsr2;
+    /* QEMU resets twice before the first run: those stay power-on resets */
+    if (runstate_is_running()) {
+        s->reset_cause = RA4M1_RESET_SOFTWARE;   /* unless a pin / WDT says otherwise */
+    }
+    ra4m1_wdt_reset(s);
     stl_le_p(s->regs + SYSTEM + 0x20, 0x44044444); /* SCKDIVCR */
     s->regs[SYSTEM + 0x26] = 1;                    /* SCKSCR = MOCO */
     s->regs[SYSTEM + 0x2A] = 1;                    /* PLLCR: off */
@@ -395,6 +432,9 @@ static void ra4m1_init(MachineState *machine)
     ra4m1_ctsu_init(s);
     ra4m1_matrix_init(s);
     ra4m1_wifi_init(s, machine->kernel_cmdline);
+    ra4m1_wdt_init(s);
+    s->reset_cause = RA4M1_RESET_POWERON;
+    qemu_add_vm_change_state_handler(ra4m1_runstate, s);
     {
         /* The file name may have spaces: it is the rest of the command line */
         const char *cmd = machine->kernel_cmdline;

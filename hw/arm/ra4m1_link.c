@@ -324,15 +324,20 @@ static void apply_inputs(RA4M1 *s)
         case E32_EV_CAN_RX:
             ra4m1_can_rx(s, e.a & 0xF, e.b, e.c, e.reserved);
             break;
+        case E32_EV_I2CS:       /* I2C slave: what the master did on the wires */
+            ra4m1_iic_slave_event(s, e.a, e.b);
+            break;
         case E32_EV_CAN_DONE:
             ra4m1_can_done(s, e.a, e.b);
             break;
         case E32_EV_EN:
             if (!e.b && !g_en_held) {
                 g_en_held = true;
+                s->reset_cause = RA4M1_RESET_PIN;
                 qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
             } else if (e.b && g_en_held) {
                 g_en_held = false;
+                s->reset_cause = RA4M1_RESET_PIN;
                 qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
             }
             break;

@@ -113,7 +113,8 @@ enum
     // model -> engine (ns is ignored: applied at the next slice boundary)
     E32_EV_PIN_IN   = 64,     // a = board pin, b = level 0/1
     E32_EV_UART_RX  = 65,     // a = uart 0..2, b = byte
-    E32_EV_ADC      = 66,     // a = ADC channel, b = raw value
+    E32_EV_ADC      = 66,     // a = ADC channel, b = raw value (UNO R4: 0..65535 of the 5V rail);
+                              // UNO R4 a = 0x100: the rail (AVCC) in microvolts, 0x101: the AREF pin in microvolts
     E32_EV_EN       = 67,     // b = level of the EN pin (0 = hold in reset)
     E32_EV_TOUCH_V  = 68,     // the LOVE pad on the board drawing: b = 0 touched / 1000 not touched
     E32_EV_EDGE     = 69,     // a = board pin, b = new level; ns = EXACT engine time of the edge
