@@ -7,6 +7,13 @@ R7FA4M1AB (Cortex-M4F, 48 MHz) of the Arduino UNO R4 WiFi. It is the
 simulation engine (``etree-unor4.exe``) of the Electronics Tree Arduino
 UNO R4 WiFi model for Proteus (https://electronicstree.com).
 
+About Electronics Tree: electronicstree.com is a platform that makes free
+simulation models for Proteus VSM: microcontroller boards (Arduino UNO R3,
+UNO R4 WiFi, ESP32), sensors, displays, motors, drivers, communication
+modules and test instruments. Each model is a library you download from the
+website and add to Proteus, so you can test real Arduino sketches and
+circuits on your PC before you build them.
+
 - The machine code is in ``hw/arm/ra4m1*.c``, ``hw/arm/ra4m1.h`` and
   ``hw/arm/r4link.h`` (the link to the Proteus model). Everything else is
   upstream QEMU (https://gitlab.com/qemu-project/qemu, tag v11.1.3).
