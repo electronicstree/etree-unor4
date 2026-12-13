@@ -1,3 +1,37 @@
+=========================================
+etree-unor4: Arduino UNO R4 WiFi for QEMU
+=========================================
+
+This is QEMU 11.1.3 with one machine added: ``ra4m1-unor4``, the Renesas
+R7FA4M1AB (Cortex-M4F, 48 MHz) of the Arduino UNO R4 WiFi. It is the
+simulation engine (``etree-unor4.exe``) of the Electronics Tree Arduino
+UNO R4 WiFi model for Proteus (https://electronicstree.com).
+
+- The machine code is in ``hw/arm/ra4m1*.c``, ``hw/arm/ra4m1.h`` and
+  ``hw/arm/r4link.h`` (the link to the Proteus model). Everything else is
+  upstream QEMU (https://gitlab.com/qemu-project/qemu, tag v11.1.3).
+- Released engines are built from the tags of this repo (``v1.0.0`` = 1.0.0).
+- Licence: GPL-2.0-or-later, like QEMU (see ``COPYING`` and ``LICENSE``).
+  ``hw/arm/r4link.h`` is MIT. The Proteus model DLL is a separate program
+  and is not part of this repo.
+
+Build (Windows, MSYS2 UCRT64)::
+
+  ./configure --target-list=arm-softmmu --with-devices-arm=ra4m1 \
+      --without-default-devices --without-default-features --enable-tcg \
+      --disable-docs --disable-guest-agent --disable-tools --disable-werror \
+      --disable-debug-info --extra-cflags=-O2
+  ninja -C build qemu-system-arm.exe
+
+Run a sketch (``.bin`` built for the UNO R4 WiFi, it starts at 0x4000)::
+
+  qemu-system-arm -M ra4m1-unor4 -kernel sketch.bin \
+      -icount shift=5,align=off,sleep=off -display none -serial none -monitor none
+
+Without the Proteus model it prints a text log of the pins and serial ports.
+
+The original QEMU README follows.
+
 ===========
 QEMU README
 ===========
