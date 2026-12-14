@@ -312,8 +312,10 @@ static void apply_inputs(RA4M1 *s)
                 ra4m1_port_input(s, code / 16, code % 16, e.b != 0);
             }
             break;
-        case E32_EV_UART_RX:
-            ra4m1_sci_rx(s, sci_of_uart(e.a), e.b);
+        case E32_EV_UART_RX:   /* Minima: Serial is USB when the sketch uses it */
+            if (e.a != 0 || !ra4m1_usb_rx(s, e.b)) {
+                ra4m1_sci_rx(s, sci_of_uart(e.a), e.b);
+            }
             break;
         case E32_EV_ADC:
             ra4m1_adc_input(s, e.a, e.b);

@@ -295,6 +295,7 @@ static void ra4m1_reset_regs(void *opaque)
     ra4m1_agt_reset(s);
     ra4m1_sci_reset(s);
     ra4m1_wifi_reset(s);
+    ra4m1_usb_reset(s);
     ra4m1_adc_reset(s);
     ra4m1_link_reset(s);
 }
@@ -367,7 +368,8 @@ static void load_firmware(uint8_t *flash, const char *name)
     if (sp <= SRAM_BASE || sp > SRAM_BASE + SRAM_SIZE ||
         !(pc & 1) || pc <= SKETCH_BASE || pc >= FLASH_SIZE) {
         ra4m1_fail("%s is not a sketch for the UNO R4 (SP 0x%08x, reset 0x%08x):"
-                   " choose board \"Arduino UNO R4 WiFi\" in the IDE", name, sp,
+                   " choose board \"Arduino UNO R4 WiFi\" or \"Arduino UNO R4 Minima\""
+                   " in the IDE", name, sp,
                    pc);
     }
 }
@@ -432,6 +434,7 @@ static void ra4m1_init(MachineState *machine)
     ra4m1_ctsu_init(s);
     ra4m1_matrix_init(s);
     ra4m1_wifi_init(s, machine->kernel_cmdline);
+    ra4m1_usb_init(s, machine->kernel_cmdline);
     ra4m1_wdt_init(s);
     s->reset_cause = RA4M1_RESET_POWERON;
     qemu_add_vm_change_state_handler(ra4m1_runstate, s);

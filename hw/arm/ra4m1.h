@@ -107,11 +107,13 @@ typedef struct RA4M1Iic {
 
 /* SPI master */
 typedef struct RA4M1Spi {
+    int ch;
     uint8_t regs[0x40];
     uint32_t rxq[4];        /* the library writes two words before it reads one */
     int rx_head, rx_count;
     bool owned;
     int idle;               /* clock level between transfers */
+    int pins;               /* SCK | MOSI << 8 | MISO << 16 given to the model */
 } RA4M1Spi;
 
 /* RTC, calendar mode */
@@ -199,7 +201,7 @@ struct RA4M1 {
     uint8_t dac[0x10];
     uint8_t opamp[0x40];
     RA4M1Iic iic[2];
-    RA4M1Spi spi;
+    RA4M1Spi spi[2];        /* SPI0 (UNO R4 WiFi), SPI1 (Minima) */
     RA4M1Rtc rtc;
     RA4M1Can can;
     RA4M1Ctsu ctsu;
@@ -234,6 +236,9 @@ bool ra4m1_sci_rx_ready(RA4M1 *s, int ch);
 void ra4m1_wdt_init(RA4M1 *s);
 void ra4m1_wdt_reset(RA4M1 *s);
 void ra4m1_wifi_init(RA4M1 *s, const char *cmdline);
+void ra4m1_usb_init(RA4M1 *s, const char *cmdline);
+void ra4m1_usb_reset(RA4M1 *s);
+bool ra4m1_usb_rx(RA4M1 *s, uint8_t byte);
 void ra4m1_wifi_reset(RA4M1 *s);
 void ra4m1_wifi_rx(RA4M1 *s, uint8_t byte);
 void ra4m1_adc_init(RA4M1 *s);

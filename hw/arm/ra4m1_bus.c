@@ -583,23 +583,46 @@ static void iic_reset(RA4M1Iic *c)
 #define SPCR_MSTR   0x08
 #define SPSR_SPRF   0x80
 #define SPSR_SPTEF  0x20
-#define EV_SPI_RXI  173
-#define EV_SPI_TXI  174
+#define EV_SPI_RXI(ch)  (173 + 5 * (ch))   /* SPI0 173, SPI1 178 */
+#define EV_SPI_TXI(ch)  (174 + 5 * (ch))
 
-/* SPI0 on this board: RSPCK P102 (D13), MOSI P411 (D11), MISO P410 (D12) */
-static bool spi_pins_ok(RA4M1 *s)
+/*
+ * SPI pins: RSPCK, MOSI, MISO as port * 16 + pin. UNO R4 WiFi: SPI0 on P102
+ * (D13), P411 (D11), P410 (D12). UNO R4 Minima: SPI1 on P111 (D13), P109
+ * (D11), P110 (D12). Both channels go to the model as its SPI bus (2).
+ * The set the sketch connected (PSEL 6) wins; -1 when a line has no pin.
+ */
+static int spi_pin(RA4M1 *s, const uint8_t *cand, int n)
 {
-    static const uint8_t pins[3][2] = { { 1, 2 }, { 4, 11 }, { 4, 10 } };
     int i;
 
-    for (i = 0; i < 3; i++) {
-        uint32_t pfs = s->port[pins[i][0]].pfs[pins[i][1]];
+    for (i = 0; i < n; i++) {
+        uint32_t pfs = s->port[cand[i] >> 4].pfs[cand[i] & 15];
 
-        if (!(pfs & PFS_PMR) || ((pfs >> 24) & 0x1F) != PSEL_SPI) {
-            return false;
+        if ((pfs & PFS_PMR) && ((pfs >> 24) & 0x1F) == PSEL_SPI) {
+            return cand[i];
         }
     }
-    return true;
+    return -1;
+}
+
+static bool spi_pins(RA4M1 *s, int *sck, int *mosi, int *miso)
+{
+    static const uint8_t c_sck[] = { 0x12, 0x1B };
+    static const uint8_t c_mosi[] = { 0x4B, 0x19, 0x11 };
+    static const uint8_t c_miso[] = { 0x4A, 0x1A, 0x10 };
+
+    *sck = spi_pin(s, c_sck, ARRAY_SIZE(c_sck));
+    *mosi = spi_pin(s, c_mosi, ARRAY_SIZE(c_mosi));
+    *miso = spi_pin(s, c_miso, ARRAY_SIZE(c_miso));
+    return *sck >= 0 && *mosi >= 0 && *miso >= 0;
+}
+
+static bool spi_pins_ok(RA4M1 *s)
+{
+    int a, b, c;
+
+    return spi_pins(s, &a, &b, &c);
 }
 
 static uint16_t spi_cmd(RA4M1Spi *c)
@@ -612,13 +635,16 @@ static void spi_own(RA4M1 *s, RA4M1Spi *c)
 {
     int idle = (spi_cmd(c) >> 1) & 1;
 
-    if (!(c->regs[SPCR] & SPCR_SPE) || !spi_pins_ok(s)) {
+    int sck, mosi, miso;
+
+    if (!(c->regs[SPCR] & SPCR_SPE) || !spi_pins(s, &sck, &mosi, &miso)) {
         return;
     }
-    if (!c->owned || c->idle != idle) {
+    if (!c->owned || c->idle != idle || c->pins != (sck | mosi << 8 | miso << 16)) {
         c->owned = true;
         c->idle = idle;
-        ra4m1_out_buspins(s, 2, 1 * 16 + 2, 4 * 16 + 11, 4 * 16 + 10, idle);
+        c->pins = sck | mosi << 8 | miso << 16;
+        ra4m1_out_buspins(s, 2, sck, mosi, miso, idle);
     }
 }
 
@@ -677,10 +703,10 @@ static void spi_transfer(RA4M1 *s, RA4M1Spi *c, uint32_t v)
         swap ? bswap32(in) : in;
     c->regs[SPSR] |= SPSR_SPRF | SPSR_SPTEF;
     if (c->regs[SPCR] & SPCR_SPRIE) {
-        ra4m1_event(s, EV_SPI_RXI);
+        ra4m1_event(s, EV_SPI_RXI(c->ch));
     }
     if (c->regs[SPCR] & SPCR_SPTIE) {
-        ra4m1_event(s, EV_SPI_TXI);
+        ra4m1_event(s, EV_SPI_TXI(c->ch));
     }
 }
 
@@ -740,9 +766,11 @@ void ra4m1_bus_pins_changed(RA4M1 *s)
             ra4m1_out_buspins(s, i, -1, -1, -1, 0);
         }
     }
-    if (s->spi.owned && !spi_pins_ok(s)) {
-        s->spi.owned = false;
-        ra4m1_out_buspins(s, 2, -1, -1, -1, 0);
+    for (i = 0; i < 2; i++) {
+        if (s->spi[i].owned && !spi_pins_ok(s)) {
+            s->spi[i].owned = false;
+            ra4m1_out_buspins(s, 2, -1, -1, -1, 0);
+        }
     }
 }
 
@@ -757,11 +785,13 @@ void ra4m1_bus_reset(RA4M1 *s)
         }
         iic_reset(&s->iic[i]);
     }
-    if (s->spi.owned) {
-        s->spi.owned = false;
-        ra4m1_out_buspins(s, 2, -1, -1, -1, 0);
+    for (i = 0; i < 2; i++) {
+        if (s->spi[i].owned) {
+            s->spi[i].owned = false;
+            ra4m1_out_buspins(s, 2, -1, -1, -1, 0);
+        }
+        spi_reset(&s->spi[i]);
     }
-    spi_reset(&s->spi);
 }
 
 void ra4m1_bus_init(RA4M1 *s)
@@ -776,5 +806,9 @@ void ra4m1_bus_init(RA4M1 *s)
         ra4m1_add_block(s, 0x40053000 + i * 0x100, 0x18, iic_read, iic_write,
                         &s->iic[i]);
     }
-    ra4m1_add_block(s, 0x40072000, 0x40, spi_read, spi_write, &s->spi);
+    for (i = 0; i < 2; i++) {
+        s->spi[i].ch = i;
+        ra4m1_add_block(s, 0x40072000 + i * 0x100, 0x40, spi_read, spi_write,
+                        &s->spi[i]);
+    }
 }
